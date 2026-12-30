@@ -1,0 +1,77 @@
+# Same check as the private verify job, for a public repo: code, networks and submission arrive encrypted, the report leaves encrypted.
+# SEAL is a random key made only for this repo. It opens nothing else. Started by hand only, so a pull request can never reach it.
+name: verify
+run-name: "verify pr ${{ inputs.pr }} ${{ inputs.sha }}"
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "number"
+        required: true
+        type: string
+      sha:
+        description: "commit"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: verify-pr-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PR: ${{ inputs.pr }}
+      SHA: ${{ inputs.sha }}
+    steps:
+      - name: get and open the sealed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEAL: ${{ secrets.SEAL }}
+        run: |
+          [[ "$PR" =~ ^[0-9]{1,6}$ && "$SHA" =~ ^[0-9a-f]{40,64}$ ]]
+          gh release download bundle --repo "$GITHUB_REPOSITORY" --pattern bundle.enc
+          gh release download "intake-$PR-${SHA:0:12}" --repo "$GITHUB_REPOSITORY" --pattern submission.enc
+          mkdir bundle job
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SEAL -in bundle.enc | tar -xz -C bundle --no-same-owner
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SEAL -in submission.enc | tar -xz -C job --no-same-owner
+          rm bundle.enc submission.enc
+      - name: every start network must match the list
+        working-directory: bundle
+        run: python3 -m pipeline.networks check networks
+      - name: the benchmark at the registered commit
+        run: |
+          git init -q bench
+          git -C bench fetch -q --depth 1 https://github.com/Aayush-Marasini/WeightBench 8b6c71790a189a5f3482e10f3c270d0d74dd2723
+          git -C bench checkout -q FETCH_HEAD
+      - name: tools for the sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q -c bench/constraints.txt torch --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/venv/bin/pip" install -q -c bench/constraints.txt -r bench/requirements.txt
+      - name: verify inside the sandbox (no network, empty environment, read-only inputs)
+        env:
+          PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: |
+          mkdir out
+          bash bundle/pipeline/sandbox.sh --in "$PWD/job/in" --bench "$PWD/bench" --artifacts "$PWD/bundle/networks" --out "$PWD/out" \
+            --pr "$PR" --sha "$SHA" --author "$(cat job/author)" > verify.log 2>&1 || { echo "check stopped with an error"; }
+          test -f out/report.json || cp verify.log out/report.json
+      - name: seal the report
+        env:
+          SEAL: ${{ secrets.SEAL }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -pass env:SEAL -in out/report.json -out report.enc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: report
+          path: report.enc
+          retention-days: 7
