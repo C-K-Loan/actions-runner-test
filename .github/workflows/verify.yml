@@ -50,6 +50,7 @@ jobs:
           git init -q bench
           git -C bench fetch -q --depth 1 https://github.com/Aayush-Marasini/WeightBench 8b6c71790a189a5f3482e10f3c270d0d74dd2723
           git -C bench checkout -q FETCH_HEAD
+          mv bundle/networks bench/artifacts
       - name: tools for the sandbox
         run: |
           sudo apt-get update -qq
@@ -63,7 +64,7 @@ jobs:
           PYTHON: ${{ runner.temp }}/venv/bin/python
         run: |
           mkdir out
-          bash bundle/pipeline/sandbox.sh --in "$PWD/job/in" --bench "$PWD/bench" --artifacts "$PWD/bundle/networks" --out "$PWD/out" \
+          bash bundle/pipeline/sandbox.sh --in "$PWD/job/in" --bench "$PWD/bench" --artifacts "$PWD/bench/artifacts" --out "$PWD/out" \
             --pr "$PR" --sha "$SHA" --author "$(cat job/author)" > verify.log 2>&1 || { echo "check stopped with an error"; }
           test -f out/report.json || cp verify.log out/report.json
       - name: seal the report
